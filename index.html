@@ -387,7 +387,7 @@ async function startCam(){
   stopCam();
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){hint("Este navegador não libera a câmera aqui");return false}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1080},height:{ideal:1920},frameRate:{ideal:30}},audio:{echoCancellation:true,noiseSuppression:true}});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1080},height:{ideal:1920},aspectRatio:{ideal:9/16},frameRate:{ideal:30}},audio:{echoCancellation:true,noiseSuppression:true}});
   }catch(e){
     try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:true})}
     catch(e2){hint("Libere a câmera e o microfone para este site nos ajustes do navegador");return false}
@@ -404,6 +404,29 @@ function pickType(){
   return "";
 }
 const recFmt=ms=>{const s=Math.floor(ms/1000);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")};
+/* o arquivo sai sempre vertical 1080x1920: a câmera é desenhada num quadro 9:16 com corte central */
+const OUT_W=1080,OUT_H=1920;
+function cropRect(vw,vh,tw,th){
+  const tr=tw/th;
+  if(!vw||!vh) return {sx:0,sy:0,sw:vw,sh:vh};
+  if(vw/vh>tr){const sw=vh*tr;return {sx:(vw-sw)/2,sy:0,sw,sh:vh}}
+  const sh=vw/tr;return {sx:0,sy:(vh-sh)/2,sw:vw,sh};
+}
+let cv=null,cx=null,drawRaf=0,drawTimer=0,recStream=null;
+function drawFrame(){
+  const vw=camEl.videoWidth,vh=camEl.videoHeight;
+  if(vw&&vh){const r=cropRect(vw,vh,OUT_W,OUT_H);try{cx.drawImage(camEl,r.sx,r.sy,r.sw,r.sh,0,0,OUT_W,OUT_H)}catch(e){}}
+}
+function startCanvas(){
+  if(!cv){cv=document.createElement("canvas");cv.width=OUT_W;cv.height=OUT_H;cx=cv.getContext("2d")}
+  cx.fillStyle="#000";cx.fillRect(0,0,OUT_W,OUT_H);drawFrame();
+  const loop=()=>{drawFrame();drawRaf=requestAnimationFrame(loop)};drawRaf=requestAnimationFrame(loop);
+  drawTimer=setInterval(()=>{if(document.hidden)drawFrame()},1000/30);
+  if(!cv.captureStream) return null;
+  const vs=cv.captureStream(30);
+  return new MediaStream([...vs.getVideoTracks(),...stream.getAudioTracks()]);
+}
+function stopCanvas(){cancelAnimationFrame(drawRaf);clearInterval(drawTimer);if(recStream){recStream.getVideoTracks().forEach(t=>t.stop());recStream=null}}
 function startRec(){
   if(!stream){hint("A câmera ainda não abriu");return}
   const type=pickType();
@@ -412,11 +435,13 @@ function startRec(){
   const go=()=>{
     $("#cd").classList.remove("on");
     chunks=[];
-    try{rec=new MediaRecorder(stream,Object.assign({videoBitsPerSecond:8000000},type?{mimeType:type}:{}))}
-    catch(e){try{rec=new MediaRecorder(stream)}catch(e2){hint("Não consegui iniciar a gravação");return}}
+    recStream=startCanvas();
+    const src=recStream||stream;
+    try{rec=new MediaRecorder(src,Object.assign({videoBitsPerSecond:8000000},type?{mimeType:type}:{}))}
+    catch(e){try{rec=new MediaRecorder(src)}catch(e2){stopCanvas();hint("Não consegui iniciar a gravação");return}}
     ext=/webm/.test(rec.mimeType||type)?"webm":"mp4";
     rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
-    rec.onstop=showReview;
+    rec.onstop=()=>{stopCanvas();showReview()};
     rec.start(1000);recStart=Date.now();
     pr.classList.add("rec");$("#recT").textContent="0:00";
     recTick=setInterval(()=>$("#recT").textContent=recFmt(Date.now()-recStart),500);
@@ -437,7 +462,7 @@ function showReview(){
   blob=new Blob(chunks,{type});rec=null;
   if(revUrl)URL.revokeObjectURL(revUrl);revUrl=URL.createObjectURL(blob);
   const v=$("#revV");v.src=revUrl;
-  $("#revInfo").textContent=recFmt(Date.now()-recStart)+" gravados · "+(blob.size/1048576).toFixed(1)+" MB";
+  $("#revInfo").textContent=recFmt(Date.now()-recStart)+" gravados · vertical 1080×1920 · "+(blob.size/1048576).toFixed(1)+" MB";
   $("#rev").classList.add("on");
 }
 $("#bRec").addEventListener("click",()=>{if(pr.classList.contains("rec"))stopRec();else if($("#cd").classList.contains("on")){clearInterval(cdT);$("#cd").classList.remove("on");pr.classList.remove("run")}else startRec()});
